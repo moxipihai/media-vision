@@ -1,0 +1,4 @@
+interface:
+  display_name: "OCR + Qwen Vision"
+  short_description: "Analyze screenshots and slides with OCR and Qwen"
+  default_prompt: "Use $media-vision to extract text and analyze this screenshot or presentation."
