@@ -507,6 +507,42 @@ media-vision/
 - [Alibaba Cloud Model Studio / Qwen](https://www.aliyun.com/product/bailian)
 - Microsoft PowerPoint COM Automation
 
+## Runtime reliability
+
+The runner keeps image data in one request-sized batch at a time. By default, a Qwen request contains at most 8 images and approximately 20 MB of encoded content. This prevents large presentations from creating oversized requests or retaining every rendered image in memory.
+
+For temporary provider failures, requests returning HTTP `429`, `500`, `502`, or `503` are retried twice. The runner honors a valid `Retry-After` response header (up to 60 seconds); otherwise it uses short exponential backoff. OCR results are still retained if the visual pass fails.
+
+Configure a shared default vision model once, without putting a model name in every command:
+
+```powershell
+[Environment]::SetEnvironmentVariable("MEDIA_VISION_MODEL", "qwen3.7-plus", "User")
+```
+
+Restart Claude Code after changing a user environment variable. `-Model` takes precedence for one invocation.
+
+| PowerShell option | Default | Purpose |
+|---|---:|---|
+| `-BatchSize` | `8` | Maximum images in a single visual request |
+| `-MaxRequestBytes` | `20000000` | Approximate encoded-content budget per request |
+| `-Timeout` | `240` | HTTP timeout in seconds |
+| `-MaxTokens` | `4096` | Maximum generated tokens per visual request |
+| `-Retries` | `2` | Retry attempts for `429` and transient `5xx` errors |
+
+Example for a large or slow presentation:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File "$mediaVision\scripts\run.ps1" `
+  -InputPath "C:\path\to\deck.pptx" `
+  -Mode both `
+  -BatchSize 4 `
+  -MaxRequestBytes 15000000 `
+  -Timeout 300 `
+  -MaxTokens 4096 `
+  -Retries 3
+```
+
 ## 许可证
 
 本项目依据仓库中的 [LICENSE](LICENSE) 文件授权。

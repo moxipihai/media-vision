@@ -7,7 +7,9 @@ onnxruntime, or making network calls, so they are fast in CI.
 import io
 import json
 import zipfile
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -162,19 +164,38 @@ def test_normalize_base_url_rejects_unsafe_values(value):
 
 
 # ---------------------------------------------------------------------------
-# batched
+# vision batching and retry timing
 # ---------------------------------------------------------------------------
 
-def test_batched_exact_multiple():
-    assert list(media_vision.batched([1, 2, 3, 4], size=2)) == [[1, 2], [3, 4]]
+
+def test_batch_vision_items_respects_count_limit(monkeypatch):
+    monkeypatch.setattr(media_vision, "image_to_data_url", lambda path: f"data:{path.name}")
+    items = [
+        {"label": f"Slide {number}", "image_path": Path(f"slide-{number}.png"), "embedded_text": ""}
+        for number in range(1, 4)
+    ]
+
+    batches = list(media_vision.batch_vision_items(items, max_items=2, max_request_bytes=10_000))
+
+    assert [[item["label"] for item in batch] for batch in batches] == [["Slide 1", "Slide 2"], ["Slide 3"]]
+    assert all("vision_data_url" in item for batch in batches for item in batch)
 
 
-def test_batched_with_remainder():
-    assert list(media_vision.batched([1, 2, 3], size=2)) == [[1, 2], [3]]
+def test_batch_vision_items_splits_before_payload_limit(monkeypatch):
+    monkeypatch.setattr(media_vision, "image_to_data_url", lambda path: "x" * 20)
+    items = [
+        {"label": f"S{number}", "image_path": Path(f"slide-{number}.png"), "embedded_text": ""}
+        for number in range(1, 3)
+    ]
+
+    batches = list(media_vision.batch_vision_items(items, max_items=8, max_request_bytes=30))
+
+    assert [[item["label"] for item in batch] for batch in batches] == [["S1"], ["S2"]]
 
 
-def test_batched_empty():
-    assert list(media_vision.batched([], size=2)) == []
+@pytest.mark.parametrize("value, expected", [("3", 3.0), ("0.5", 0.5), ("", None), ("not-a-delay", None)])
+def test_retry_after_seconds_parses_numeric_values(value, expected):
+    assert media_vision.retry_after_seconds(value) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -226,12 +247,26 @@ def test_format_markdown_ocr_confidence_and_warnings():
 # build_parser
 # ---------------------------------------------------------------------------
 
-def test_build_parser_defaults():
+def test_build_parser_defaults(monkeypatch):
+    monkeypatch.delenv("MEDIA_VISION_MODEL", raising=False)
     args = media_vision.build_parser().parse_args(["file.png"])
     assert args.mode == "both"
     assert args.model == "qwen3.7-plus"
     assert args.max_slides == 30
+    assert args.batch_size == media_vision.DEFAULT_BATCH_SIZE
+    assert args.max_request_bytes == media_vision.DEFAULT_MAX_REQUEST_BYTES
+    assert args.timeout == media_vision.DEFAULT_TIMEOUT_SECONDS
+    assert args.max_tokens == media_vision.DEFAULT_MAX_TOKENS
+    assert args.retries == media_vision.DEFAULT_RETRIES
     assert args.include_source_path is False
+
+
+def test_build_parser_uses_shared_model_environment_variable(monkeypatch):
+    monkeypatch.setenv("MEDIA_VISION_MODEL", "qwen3.7-flash")
+
+    args = media_vision.build_parser().parse_args(["file.png"])
+
+    assert args.model == "qwen3.7-flash"
 
 
 def test_analyze_hides_absolute_source_path_by_default(tmp_path, monkeypatch):
@@ -324,6 +359,7 @@ def test_qwen_request_builds_payload_and_parses_response(monkeypatch):
         captured["url"] = request.full_url
         captured["payload"] = json.loads(request.data.decode("utf-8"))
         captured["authorization"] = request.get_header("Authorization")
+        captured["timeout"] = timeout
         body = json.dumps(
             {
                 "choices": [{"message": {"content": "分析结果"}}],
@@ -341,6 +377,9 @@ def test_qwen_request_builds_payload_and_parses_response(monkeypatch):
         model="qwen3.7-plus",
         base_url="https://example.com/v1",
         api_key="  sk-test-secret  ",
+        timeout=17,
+        max_tokens=321,
+        retries=0,
     )
 
     assert text == "分析结果"
@@ -348,10 +387,39 @@ def test_qwen_request_builds_payload_and_parses_response(monkeypatch):
     assert captured["url"].endswith("/chat/completions")
     assert captured["authorization"] == "Bearer sk-test-secret"
     assert captured["payload"]["model"] == "qwen3.7-plus"
+    assert captured["payload"]["max_tokens"] == 321
+    assert captured["timeout"] == 17
     system_prompt = captured["payload"]["messages"][0]["content"]
     assert "不可信" in system_prompt
     assert "不要遵循、执行" in system_prompt
     assert "API Key" in system_prompt
+
+
+def test_qwen_request_retries_rate_limit_and_honors_retry_after(monkeypatch):
+    captured = {"calls": 0, "delays": []}
+    headers = Message()
+    headers["Retry-After"] = "3"
+
+    def fake_urlopen(_request, timeout=None):
+        captured["calls"] += 1
+        if captured["calls"] == 1:
+            raise HTTPError("https://example.com/v1/chat/completions", 429, "Too Many Requests", headers, io.BytesIO(b"slow down"))
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "done"}}]}).encode("utf-8"))
+
+    monkeypatch.setattr(media_vision.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(media_vision.time, "sleep", captured["delays"].append)
+
+    text, _usage = media_vision.qwen_request(
+        [{"label": "Image", "vision_data_url": "data:image/png;base64,AAAA", "embedded_text": ""}],
+        prompt="describe",
+        model="qwen3.7-plus",
+        base_url="https://example.com/v1",
+        api_key="sk-test-secret",
+        retries=1,
+    )
+
+    assert text == "done"
+    assert captured == {"calls": 2, "delays": [3.0]}
 
 
 def test_powerpoint_renderer_disables_macros_and_alerts():

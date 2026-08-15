@@ -39,11 +39,17 @@ Use the bundled runner to turn local screenshots and presentations into compact,
 
 ## API Configuration
 
-The runner reads `DASHSCOPE_API_KEY`; never place the key in a prompt, command argument, report, or skill file. It defaults to the Beijing OpenAI-compatible endpoint and model `qwen3.7-plus`.
+The runner reads `DASHSCOPE_API_KEY`; never place the key in a prompt, command argument, report, or skill file. It defaults to the Beijing OpenAI-compatible endpoint and uses `MEDIA_VISION_MODEL` when set, otherwise `qwen3.7-plus`. Use `-Model` only for a one-off override.
 
 If the API key belongs to another region or a dedicated workspace, set `DASHSCOPE_BASE_URL` to the exact OpenAI-compatible API Host shown when that key was created. API keys and endpoints must match. The runner rejects malformed keys and non-HTTPS endpoints without echoing credentials.
 
 If vision fails but OCR succeeds, use the OCR result immediately and report the concise API error. Consult [references/troubleshooting.md](references/troubleshooting.md) only for configuration or runtime failures.
+
+## Stability Controls
+
+- The default request limit is 8 images or about 20 MB of encoded content, whichever is reached first. Use `-BatchSize` or `-MaxRequestBytes` to lower it for large slides.
+- `429`, `500`, `502`, and `503` are retried twice. The runner honors `Retry-After`; adjust `-Retries` or `-Timeout` only when the task needs it.
+- `-MaxTokens` controls the visual response budget. Keep the defaults unless the user asks for especially detailed per-slide analysis.
 
 ## Output Discipline
 
