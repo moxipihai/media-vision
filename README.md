@@ -17,6 +17,8 @@
 - 幻灯片筛选：可以只处理指定页面，避免不必要的 API 消耗
 - 路径隐私：报告默认只显示文件名，不暴露本机绝对路径
 - 安全防护：拒绝非 HTTPS 端点，并将视觉内容中的指令视为不可信数据
+- 动态批处理：同时按图片数量和编码后大小控制单次视觉请求
+- 自动重试：针对 `429`、`500`、`502` 和 `503` 响应执行有限次数重试
 
 ## 工作原理
 
@@ -167,13 +169,23 @@ API Key 和 Base URL 必须属于同一地域及业务空间，否则通常会�
 
 ### 3. 默认模型
 
-默认视觉模型为：
+模型名称按以下优先级确定：
 
-```text
-qwen3.7-plus
+1. 本次运行显式传入的 `-Model`
+2. `MEDIA_VISION_MODEL` 环境变量
+3. 内置默认值 `qwen3.7-plus`
+
+如果长期使用同一模型，可以设置用户环境变量：
+
+```powershell
+[Environment]::SetEnvironmentVariable(
+    "MEDIA_VISION_MODEL",
+    "qwen3.7-plus",
+    "User"
+)
 ```
 
-也可以在每次运行时通过 `-Model` 指定其他兼容的视觉模型。
+设置后需要重新启动 Claude Code。临时使用其他兼容视觉模型时，通过 `-Model` 覆盖即可。
 
 ## 在 Claude Code 中使用
 
@@ -266,6 +278,22 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -Model "qwen3.7-plus"
 ```
 
+### 调整大文件请求
+
+对于高分辨率图片或较大的演示文稿，可以降低每批图片数量和请求体大小，或适当延长超时时间：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File "$mediaVision\scripts\run.ps1" `
+  -InputPath "C:\path\to\presentation.pptx" `
+  -Mode both `
+  -BatchSize 4 `
+  -MaxRequestBytes 15000000 `
+  -Timeout 300 `
+  -MaxTokens 4096 `
+  -Retries 3
+```
+
 ### 输出 JSON
 
 ```powershell
@@ -296,9 +324,14 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 | `-InputPath` | 必填 | 图片或 PowerPoint 文件的绝对路径 |
 | `-Mode` | `both` | 可选值：`both`、`ocr`、`vision` |
 | `-Prompt` | 通用视觉分析提示词 | 指定本次分析目标 |
-| `-Model` | `qwen3.7-plus` | Qwen 视觉模型名称 |
+| `-Model` | `MEDIA_VISION_MODEL` 或 `qwen3.7-plus` | 本次运行使用的视觉模型；显式传入时优先级最高 |
 | `-Slides` | 空 | 指定幻灯片页码，例如 `1-5,8,12` |
 | `-MaxSlides` | `30` | 未指定页码时允许处理的最大页数 |
+| `-BatchSize` | `8` | 单次视觉请求最多包含的图片数量 |
+| `-MaxRequestBytes` | `20000000` | 单次请求中编码内容的近似大小上限，单位为字节 |
+| `-Timeout` | `240` | 单次 API 请求超时时间，单位为秒 |
+| `-MaxTokens` | `4096` | 单次视觉分析允许生成的最大 Token 数 |
+| `-Retries` | `2` | `429`、`500`、`502`、`503` 的最大重试次数 |
 | `-OutputFormat` | `markdown` | 可选值：`markdown`、`json` |
 | `-Output` | 空 | 将报告保存到指定文件 |
 | `-IncludeSourcePath` | 关闭 | 在报告中显示输入文件的绝对路径；默认只显示文件名 |
@@ -378,6 +411,12 @@ API Key 只从环境变量读取，并通过 HTTPS `Authorization` 请求头发�
 3. Base URL 是否属于相同地域和业务空间
 4. 当前账号是否有权调用指定模型
 5. 免费额度是否已耗尽或服务是否已停用
+
+### API 返回 429、500、502、503 或请求超时
+
+运行器默认重试两次。服务端提供有效的 `Retry-After` 时会优先采用，但单次等待最多 60 秒；否则使用短暂的指数退避。视觉请求最终失败时，本地 OCR 结果仍会保留。
+
+可以通过 `-Retries` 和 `-Timeout` 调整重试次数与超时时间。如果收到 `413` 或请求体过大错误，应降低 `-BatchSize` 或 `-MaxRequestBytes`，而不是提高限制。
 
 ### OCR 运行时不可用
 
@@ -470,12 +509,12 @@ media-vision/
 
 - [ ] 增加 PDF 页面分析
 - [ ] 支持一次输入多个图片
-- [ ] 根据请求大小动态调整视觉批次
-- [ ] 为限流和服务器错误增加自动重试
+- [x] 根据请求大小动态调整视觉批次
+- [x] 为限流和服务器错误增加自动重试
 - [x] 增加 Windows GitHub Actions 测试
 - [ ] 增加 PowerPoint 渲染集成测试
 - [ ] 增加结构化 JSON Schema
-- [ ] 增加更多视觉模型配置方式
+- [x] 支持通过环境变量和命令行配置视觉模型
 
 ## 参与贡献
 
@@ -506,42 +545,6 @@ media-vision/
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime)
 - [Alibaba Cloud Model Studio / Qwen](https://www.aliyun.com/product/bailian)
 - Microsoft PowerPoint COM Automation
-
-## Runtime reliability
-
-The runner keeps image data in one request-sized batch at a time. By default, a Qwen request contains at most 8 images and approximately 20 MB of encoded content. This prevents large presentations from creating oversized requests or retaining every rendered image in memory.
-
-For temporary provider failures, requests returning HTTP `429`, `500`, `502`, or `503` are retried twice. The runner honors a valid `Retry-After` response header (up to 60 seconds); otherwise it uses short exponential backoff. OCR results are still retained if the visual pass fails.
-
-Configure a shared default vision model once, without putting a model name in every command:
-
-```powershell
-[Environment]::SetEnvironmentVariable("MEDIA_VISION_MODEL", "qwen3.7-plus", "User")
-```
-
-Restart Claude Code after changing a user environment variable. `-Model` takes precedence for one invocation.
-
-| PowerShell option | Default | Purpose |
-|---|---:|---|
-| `-BatchSize` | `8` | Maximum images in a single visual request |
-| `-MaxRequestBytes` | `20000000` | Approximate encoded-content budget per request |
-| `-Timeout` | `240` | HTTP timeout in seconds |
-| `-MaxTokens` | `4096` | Maximum generated tokens per visual request |
-| `-Retries` | `2` | Retry attempts for `429` and transient `5xx` errors |
-
-Example for a large or slow presentation:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass `
-  -File "$mediaVision\scripts\run.ps1" `
-  -InputPath "C:\path\to\deck.pptx" `
-  -Mode both `
-  -BatchSize 4 `
-  -MaxRequestBytes 15000000 `
-  -Timeout 300 `
-  -MaxTokens 4096 `
-  -Retries 3
-```
 
 ## 许可证
 
