@@ -19,6 +19,11 @@ $powerPoint = $null
 $presentation = $null
 try {
     $powerPoint = New-Object -ComObject PowerPoint.Application
+    # Disable VBA macros and suppress interactive alerts before opening untrusted presentations.
+    # Office MsoAutomationSecurity: msoAutomationSecurityForceDisable = 3
+    # PowerPoint PpAlertLevel: ppAlertsNone = 1
+    $powerPoint.AutomationSecurity = 3
+    $powerPoint.DisplayAlerts = 1
     $presentation = $powerPoint.Presentations.Open($sourcePath, $true, $true, $false)
     $slideWidth = [double]$presentation.PageSetup.SlideWidth
     $slideHeight = [double]$presentation.PageSetup.SlideHeight

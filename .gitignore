@@ -1,4 +1,4 @@
-# Local OCR runtime (installed by skill/media-vision/scripts/setup.ps1, ~277 MB)
+# Local OCR runtime (installed by scripts/setup.ps1, ~277 MB)
 .runtime/
 
 # Working directory for intermediate files (rendered slide images)
@@ -9,3 +9,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem

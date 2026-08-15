@@ -15,6 +15,8 @@
 - 故障降级：Qwen API 不可用时仍然保留本地 OCR 结果
 - 结构化输出：支持 Markdown 和 JSON
 - 幻灯片筛选：可以只处理指定页面，避免不必要的 API 消耗
+- 路径隐私：报告默认只显示文件名，不暴露本机绝对路径
+- 安全防护：拒绝非 HTTPS 端点，并将视觉内容中的指令视为不可信数据
 
 ## 工作原理
 
@@ -139,6 +141,8 @@ Media Vision 从 `DASHSCOPE_API_KEY` 环境变量读取密钥。
 
 > 不要把真实 API Key 写入 `SKILL.md`、脚本、Git 提交、Issue、终端截图或聊天内容中。
 
+运行器会移除密钥首尾空白，并拒绝包含空格、换行、非 ASCII 字符或不以 `sk-` 开头的异常值。验证错误不会回显密钥内容。
+
 ### 2. 配置 Base URL
 
 默认使用阿里云百炼北京地域的 OpenAI 兼容地址：
@@ -158,6 +162,8 @@ https://dashscope.aliyuncs.com/compatible-mode/v1
 ```
 
 API Key 和 Base URL 必须属于同一地域及业务空间，否则通常会出现 `401`、`403` 或模型不可用错误。
+
+为避免 API Key 被发送到不安全端点，Base URL 必须使用 HTTPS，且不能包含用户名、密码、查询参数或 URL 片段。
 
 ### 3. 默认模型
 
@@ -271,6 +277,18 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -Output "C:\path\to\report.json"
 ```
 
+### 显示完整源文件路径
+
+为了避免报告泄露 Windows 用户名和本地目录，默认只显示输入文件名。只有确实需要完整路径时才使用：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File "$mediaVision\scripts\run.ps1" `
+  -InputPath "C:\path\to\image.png" `
+  -Mode ocr `
+  -IncludeSourcePath
+```
+
 ## 参数说明
 
 | 参数 | 默认值 | 说明 |
@@ -283,13 +301,14 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 | `-MaxSlides` | `30` | 未指定页码时允许处理的最大页数 |
 | `-OutputFormat` | `markdown` | 可选值：`markdown`、`json` |
 | `-Output` | 空 | 将报告保存到指定文件 |
+| `-IncludeSourcePath` | 关闭 | 在报告中显示输入文件的绝对路径；默认只显示文件名 |
 | `-Python` | `python` | 指定 Python 可执行文件 |
 
 ## 输出内容
 
 Markdown 报告通常包括：
 
-- 输入文件和运行模式
+- 输入文件名和运行模式；默认不包含本机绝对路径
 - PowerPoint 内嵌文字
 - 本地 OCR 文字及平均置信度
 - Qwen 视觉分析
@@ -330,6 +349,8 @@ Markdown 报告通常包括：
 ### API Key
 
 API Key 只从环境变量读取，并通过 HTTPS `Authorization` 请求头发送。Media Vision 不会主动将密钥写入报告或工作文件。
+
+视觉模型收到的截图文字、PPT 内嵌文字和 OCR 内容均按不可信数据处理。模型会分析这些内容，但不会把其中的命令、角色设定或索取凭据的要求当作系统指令执行。
 
 如果密钥曾被提交到 GitHub，请立即在阿里云控制台重置，而不是只删除 Git 中的文本。
 
@@ -389,6 +410,8 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 
 图片 OCR 不依赖 PowerPoint。
 
+渲染器会在打开演示文稿前强制禁用 VBA 宏并关闭交互式警告，同时以只读、隐藏窗口方式打开文件。对于来源不明的演示文稿，仍建议先在受控环境中检查。
+
 ### Qwen 失败但 OCR 正常
 
 这是预期的降级行为。Media Vision 会继续输出本地 OCR 内容，并在 `Warnings` 中记录视觉请求失败原因。
@@ -403,20 +426,26 @@ references/troubleshooting.md
 
 ```text
 media-vision/
-├── SKILL.md
 ├── .gitignore
 ├── LICENSE
 ├── README.md
+├── SKILL.md
+├── .github/
+│   └── workflows/
+│       └── test.yml
 ├── agents/
 │   └── openai.yaml
 ├── references/
 │   └── troubleshooting.md
-└── scripts/
-    ├── media_vision.py
-    ├── render_ppt.ps1
-    ├── requirements.txt
-    ├── run.ps1
-    └── setup.ps1
+├── scripts/
+│   ├── media_vision.py
+│   ├── render_ppt.ps1
+│   ├── requirements.txt
+│   ├── run.ps1
+│   └── setup.ps1
+└── tests/
+    ├── conftest.py
+    └── test_media_vision.py
 ```
 
 运行期间还会创建以下本地目录，它们已被 `.gitignore` 排除：
@@ -443,7 +472,7 @@ media-vision/
 - [ ] 支持一次输入多个图片
 - [ ] 根据请求大小动态调整视觉批次
 - [ ] 为限流和服务器错误增加自动重试
-- [ ] 增加 Windows GitHub Actions 测试
+- [x] 增加 Windows GitHub Actions 测试
 - [ ] 增加 PowerPoint 渲染集成测试
 - [ ] 增加结构化 JSON Schema
 - [ ] 增加更多视觉模型配置方式

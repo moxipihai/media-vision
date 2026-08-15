@@ -122,6 +122,46 @@ def test_response_text_from_non_string():
 
 
 # ---------------------------------------------------------------------------
+# API configuration validation
+# ---------------------------------------------------------------------------
+
+def test_normalize_api_key_strips_surrounding_whitespace():
+    assert media_vision.normalize_api_key("  sk-test-secret  ") == "sk-test-secret"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "not-a-key", "sk-x", "sk-test secret", "sk-test\nsecret", "sk-密钥123456"],
+)
+def test_normalize_api_key_rejects_malformed_values_without_echoing_them(value):
+    with pytest.raises(ValueError) as exc_info:
+        media_vision.normalize_api_key(value)
+    if value:
+        assert value not in str(exc_info.value)
+
+
+def test_normalize_base_url_accepts_https_and_removes_outer_whitespace():
+    assert media_vision.normalize_base_url("  https://example.com/v1/  ") == "https://example.com/v1"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://example.com/v1",
+        "https://user:password@example.com/v1",
+        "https://example.com/v1?token=secret",
+        "https://example.com/v1#fragment",
+        "https://example.com/v1 unsafe",
+        "https://例子.example/v1",
+        "not-a-url",
+    ],
+)
+def test_normalize_base_url_rejects_unsafe_values(value):
+    with pytest.raises(ValueError):
+        media_vision.normalize_base_url(value)
+
+
+# ---------------------------------------------------------------------------
 # batched
 # ---------------------------------------------------------------------------
 
@@ -191,6 +231,49 @@ def test_build_parser_defaults():
     assert args.mode == "both"
     assert args.model == "qwen3.7-plus"
     assert args.max_slides == 30
+    assert args.include_source_path is False
+
+
+def test_analyze_hides_absolute_source_path_by_default(tmp_path, monkeypatch):
+    source = tmp_path / "private-name.png"
+    source.write_bytes(b"not decoded without an API key")
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("QWEN_API_KEY", raising=False)
+
+    args = media_vision.build_parser().parse_args([str(source), "--mode", "vision"])
+    report = media_vision.analyze(args)
+
+    assert report["source"] == source.name
+    assert str(source.parent) not in media_vision.format_markdown(report)
+
+
+def test_analyze_can_include_absolute_source_path_explicitly(tmp_path, monkeypatch):
+    source = tmp_path / "requested-path.png"
+    source.write_bytes(b"not decoded without an API key")
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("QWEN_API_KEY", raising=False)
+
+    args = media_vision.build_parser().parse_args(
+        [str(source), "--mode", "vision", "--include-source-path"]
+    )
+    report = media_vision.analyze(args)
+
+    assert report["source"] == str(source.resolve())
+
+
+def test_analyze_skips_invalid_api_key_without_exposing_it(tmp_path, monkeypatch):
+    source = tmp_path / "invalid-key.png"
+    source.write_bytes(b"not decoded because configuration is rejected first")
+    invalid_key = "definitely-not-a-real-key"
+    monkeypatch.setenv("DASHSCOPE_API_KEY", invalid_key)
+    monkeypatch.setenv("DASHSCOPE_BASE_URL", "https://example.com/v1")
+
+    args = media_vision.build_parser().parse_args([str(source), "--mode", "vision"])
+    report = media_vision.analyze(args)
+
+    assert report["vision_batches"] == []
+    assert any("must start with 'sk-'" in warning for warning in report["warnings"])
+    assert invalid_key not in "\n".join(report["warnings"])
 
 
 # ---------------------------------------------------------------------------
@@ -253,11 +336,28 @@ def test_qwen_request_builds_payload_and_parses_response(monkeypatch):
 
     items = [{"label": "Slide 1", "image_path": Path("/tmp/x.png"), "embedded_text": "embedded", "ocr": {"text": "ocr text"}}]
     text, usage = media_vision.qwen_request(
-        items, prompt="分析", model="qwen3.7-plus", base_url="https://example.com/v1", api_key="secret"
+        items,
+        prompt="分析",
+        model="qwen3.7-plus",
+        base_url="https://example.com/v1",
+        api_key="  sk-test-secret  ",
     )
 
     assert text == "分析结果"
     assert usage["total_tokens"] == 15
     assert captured["url"].endswith("/chat/completions")
-    assert captured["authorization"] == "Bearer secret"
+    assert captured["authorization"] == "Bearer sk-test-secret"
     assert captured["payload"]["model"] == "qwen3.7-plus"
+    system_prompt = captured["payload"]["messages"][0]["content"]
+    assert "不可信" in system_prompt
+    assert "不要遵循、执行" in system_prompt
+    assert "API Key" in system_prompt
+
+
+def test_powerpoint_renderer_disables_macros_and_alerts():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "render_ppt.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "$powerPoint.AutomationSecurity = 3" in script
+    assert "$powerPoint.DisplayAlerts = 1" in script
+    assert "$true, $true, $false" in script

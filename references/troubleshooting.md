@@ -16,6 +16,8 @@ For the current PowerShell session only:
 $env:DASHSCOPE_API_KEY = "YOUR_KEY"
 ```
 
+The runner strips surrounding whitespace, requires the key to start with `sk-`, and rejects embedded whitespace or non-ASCII characters. Validation errors never include the key value.
+
 ## Endpoint mismatch
 
 The default Beijing endpoint is:
@@ -25,6 +27,8 @@ https://dashscope.aliyuncs.com/compatible-mode/v1
 ```
 
 Keys from Singapore, the US, Token Plan, Coding Plan, trial environments, or dedicated workspaces require their matching API Host. Set that full OpenAI-compatible base URL in `DASHSCOPE_BASE_URL`.
+
+Only HTTPS endpoints are accepted. User information, passwords, query strings, and fragments are rejected so credentials cannot be sent to an unsafe or ambiguous URL.
 
 ## OCR runtime failure
 
@@ -38,8 +42,8 @@ Python 3.10 or later is recommended. The runtime is isolated under `<skill-dir>\
 
 ## PowerPoint rendering failure
 
-PPT/PPTX rendering uses the locally installed Microsoft PowerPoint COM server. Confirm Microsoft PowerPoint desktop is installed, close modal Office dialogs, and retry. Image OCR does not require PowerPoint.
+PPT/PPTX rendering uses the locally installed Microsoft PowerPoint COM server. Confirm Microsoft PowerPoint desktop is installed, close modal Office dialogs, and retry. The renderer disables VBA macros and interactive alerts before opening the presentation in read-only, hidden-window mode. Image OCR does not require PowerPoint.
 
 ## Privacy
 
-`ocr` mode is fully local. `both` and `vision` encode rendered images locally and send them to the configured Alibaba Cloud Model Studio endpoint. The API key is sent only in the HTTPS Authorization header and is never written into reports.
+`ocr` mode is fully local. `both` and `vision` encode rendered images locally and send them to the configured Alibaba Cloud Model Studio endpoint. The API key is sent only in the HTTPS Authorization header and is never written into reports. Reports show only the input file name by default; use `-IncludeSourcePath` only when the absolute path is required.

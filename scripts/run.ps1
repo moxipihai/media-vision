@@ -14,6 +14,7 @@ param(
     [ValidateSet("markdown", "json")]
     [string]$OutputFormat = "markdown",
     [string]$Output = "",
+    [switch]$IncludeSourcePath,
     [string]$Python = "python"
 )
 
@@ -55,6 +56,9 @@ try {
     }
     if ($Output) {
         $mediaArgs += @("--output", $Output)
+    }
+    if ($IncludeSourcePath) {
+        $mediaArgs += "--include-source-path"
     }
 
     & $pythonCommand.Source @mediaArgs
